@@ -1150,6 +1150,11 @@ namespace Stardrop.Views
                 return;
             }
 
+            if (Program.settings.NexusDetails?.IsPremium == false)
+            {
+                await QueueUpdates(new[] { clickedMod });
+                return;
+            }
             // Install the mod
             var downloadedFilePath = await InstallModViaNexus(clickedMod);
             if (String.IsNullOrEmpty(downloadedFilePath))
@@ -2058,7 +2063,7 @@ namespace Stardrop.Views
 
             if (Program.settings.NexusDetails is null || Program.settings.NexusDetails.IsPremium is false)
             {
-                await CreateWarningWindow(Program.translation.Get("ui.warning.download_without_premium"), Program.translation.Get("internal.ok"));
+                await QueueUpdates(_viewModel.Mods.Where(m => !enabledModsOnly || m.IsEnabled));
                 return;
             }
             else if (_viewModel.Mods.Where(m => String.IsNullOrEmpty(m.InstallStatus) is false).Count() == 0)
@@ -2106,7 +2111,7 @@ namespace Stardrop.Views
             if (Nexus.Client is null)
             {
                 // Check if they have a cached key
-                string? apiKey = Nexus.GetCachedKey();
+                string? apiKey = await Nexus.GetCachedKey();
                 if (apiKey is null)
                 {
                     // If not, display the login window
@@ -2129,11 +2134,20 @@ namespace Stardrop.Views
                 }
 
                 // Store the validated key
-                var obscurer = new SimpleObscure();
-                Program.settings.NexusDetails.Key = SimpleObscure.Encrypt(apiKey, obscurer.Key, obscurer.Vector);
+                if (OperatingSystem.IsLinux())
+                {
+                    if (await LinuxNexusCredential.Run("store", apiKey) == null)
+                        await CreateWarningWindow("Desktop keyring unavailable. This login lasts for this session.", "OK");
+                }
+                else
+                {
+                    var obscurer = new SimpleObscure();
+                    Program.settings.NexusDetails.Key = SimpleObscure.Encrypt(apiKey, obscurer.Key, obscurer.Vector);
 
-                // Cache the required data
-                File.WriteAllText(Pathing.GetNotionCachePath(), JsonSerializer.Serialize(new PairedKeys { Lock = obscurer.Key, Vector = obscurer.Vector }, new JsonSerializerOptions() { WriteIndented = true }));
+                    // Cache the required data
+                    File.WriteAllText(Pathing.GetNotionCachePath(), JsonSerializer.Serialize(new PairedKeys { Lock = obscurer.Key, Vector = obscurer.Vector }, new JsonSerializerOptions() { WriteIndented = true }));
+
+                }
 
                 // Set the status
                 _viewModel.NexusStatus = Program.translation.Get("internal.connected");
@@ -2204,6 +2218,8 @@ namespace Stardrop.Views
                 return NXMLinkResult.Blocked;
             }
 
+            if (await ProcessQueuedAuthorization(nxmLink.Link)) return NXMLinkResult.Success;
+
             // A file that a collection is still waiting on installs into that collection rather than loose, which is
             // the only route a non-premium account has into one Stardrop could not fetch on its behalf
             var entryLinkResult = await TryProcessCollectionEntryLink(nxmLink);
@@ -2215,7 +2231,7 @@ namespace Stardrop.Views
             var processedDownloadLink = await Nexus.Client.GetFileDownloadLink(nxmLink, EnumParser.GetDescription(Program.settings.PreferredNexusServer));
             if (String.IsNullOrEmpty(processedDownloadLink))
             {
-                await CreateWarningWindow(String.Format(Program.translation.Get("ui.warning.failed_to_get_download_link"), nxmLink.Link), Program.translation.Get("internal.ok"));
+                await CreateWarningWindow(String.Format(Program.translation.Get("ui.warning.failed_to_get_download_link"), "Nexus Mods"), Program.translation.Get("internal.ok"));
                 return NXMLinkResult.Failed;
             }
 
@@ -2223,7 +2239,7 @@ namespace Stardrop.Views
             var modDetails = await Nexus.Client.GetModDetailsViaNXM(nxmLink);
             if (modDetails is null || String.IsNullOrEmpty(modDetails.Name))
             {
-                await CreateWarningWindow(String.Format(Program.translation.Get("ui.warning.failed_to_get_mod_details"), nxmLink.Link), Program.translation.Get("internal.ok"));
+                await CreateWarningWindow(String.Format(Program.translation.Get("ui.warning.failed_to_get_mod_details"), "Nexus Mods"), Program.translation.Get("internal.ok"));
                 return NXMLinkResult.Failed;
             }
 
@@ -2787,7 +2803,7 @@ namespace Stardrop.Views
         private async Task CheckForNexusConnection()
         {
             // Create the client and open access to Nexus if we haven't already done it
-            await SetupNexusConnection(Nexus.GetCachedKey());
+            await SetupNexusConnection(Nexus.Client == null ? await Nexus.GetCachedKey() : null);
 
             Program.helper.Log($"Attempting to check for Nexus Mods connection (Has valid client: {Nexus.Client is not null})");
 
@@ -2820,7 +2836,9 @@ namespace Stardrop.Views
                 }
 
                 // Show Nexus mod download column, if user is premium
-                _viewModel.ShowInstalls = Program.settings.NexusDetails.IsPremium;
+                _viewModel.ShowInstalls = true;
+                if (!Program.settings.NexusDetails.IsPremium && Updates.FirstOrDefault()?.Status == "Queued")
+                    AdvanceQueue();
 
                 // Check the installed collections for a newer revision. Awaited rather than fired off, so the count
                 // it produces is in place before anything reads it
@@ -3108,7 +3126,7 @@ namespace Stardrop.Views
         /// copy first. Used by the collection paths, where the collection decides the version and the user has
         /// already agreed to it, so asking once per mod would be dozens of prompts with one possible answer.
         /// </param>
-        private async Task<List<Mod>> AddMods(string[]? filePaths, string? installPathOverride = null, IDictionary<string, List<Mod>>? installedModsByArchive = null, bool replaceWithoutAsking = false)
+        private async Task<List<Mod>> AddMods(string[]? filePaths, string? installPathOverride = null, IDictionary<string, List<Mod>>? installedModsByArchive = null, bool replaceWithoutAsking = false, string? queuedModId = null)
         {
             Guid request = Guid.NewGuid();
 
@@ -3150,6 +3168,7 @@ namespace Stardrop.Views
                     // TODO refactor this to use async
                     using (var archive = ArchiveFactory.OpenArchive(fileFullName))
                     {
+                        UpdateBackup.Validate(archive);
                         Dictionary<string, Manifest?> pathToManifests = new Dictionary<string, Manifest?>();
                         foreach (var manifest in archive.Entries.Where(e => Path.GetFileName(e.Key)!.Equals("manifest.json", StringComparison.OrdinalIgnoreCase)))
                         {
@@ -3186,176 +3205,205 @@ namespace Stardrop.Views
                             continue;
                         }
 
-                        int currentManifestIndex = 1;
-                        bool alwaysAskToDelete = Program.settings.AlwaysAskToDelete && replaceWithoutAsking is false;
-                        foreach (var manifestPath in pathToManifests.Keys)
+                        UpdateBackup? backup = null;
+                        if (queuedModId != null)
                         {
-                            var manifest = pathToManifests[manifestPath];
-
-                            // If the archive doesn't have a manifest, warn the user
-                            bool isUpdate = false;
-                            if (manifest is not null)
+                            if (!pathToManifests.Values.Any(m => string.Equals(m?.UniqueID, queuedModId, StringComparison.OrdinalIgnoreCase)))
+                                throw new InvalidDataException("This file does not contain the queued mod.");
+                            backup = new UpdateBackup(Path.Combine(Pathing.GetCacheFolderPath(), "Mod Backups"));
+                            foreach (var item in pathToManifests.Values)
                             {
-                                var installPath = String.IsNullOrEmpty(installPathOverride) ? Program.settings.ModInstallPath : installPathOverride;
+                                var installed = _viewModel.Mods.SingleOrDefault(m => !m.IsFromCollection && string.Equals(m.UniqueId, item?.UniqueID, StringComparison.OrdinalIgnoreCase));
+                                if (installed?.ModFileInfo.DirectoryName == null)
+                                    throw new InvalidDataException("Review this bundle manually because it changes the set of installed mods.");
+                                backup.Capture(installed.ModFileInfo.DirectoryName);
+                            }
+                        }
+                        try
+                        {
+                            int currentManifestIndex = 1;
+                            bool alwaysAskToDelete = Program.settings.AlwaysAskToDelete && replaceWithoutAsking is false;
+                            foreach (var manifestPath in pathToManifests.Keys)
+                            {
+                                var manifest = pathToManifests[manifestPath];
 
-                                // Only treat this as an update of a mod from the same source, otherwise installing a
-                                // collection would overwrite the user's loose copy of the same mod
-                                var targetSourceId = Pathing.GetCollectionSourceId(installPath);
-                                if (_viewModel.Mods.FirstOrDefault(m => m.UniqueId.Equals(manifest.UniqueID, StringComparison.OrdinalIgnoreCase) && String.Equals(m.SourceId, targetSourceId, StringComparison.OrdinalIgnoreCase)) is Mod mod && mod is not null && mod.ModFileInfo.Directory is not null)
+                                // If the archive doesn't have a manifest, warn the user
+                                bool isUpdate = false;
+                                if (manifest is not null)
                                 {
-                                    if (manifest.DeleteOldVersion is false && alwaysAskToDelete is true)
+                                    var installPath = String.IsNullOrEmpty(installPathOverride) ? Program.settings.ModInstallPath : installPathOverride;
+
+                                    // Only treat this as an update of a mod from the same source, otherwise installing a
+                                    // collection would overwrite the user's loose copy of the same mod
+                                    var targetSourceId = Pathing.GetCollectionSourceId(installPath);
+                                    if (_viewModel.Mods.FirstOrDefault(m => m.UniqueId.Equals(manifest.UniqueID, StringComparison.OrdinalIgnoreCase) && String.Equals(m.SourceId, targetSourceId, StringComparison.OrdinalIgnoreCase)) is Mod mod && mod is not null && mod.ModFileInfo.Directory is not null)
                                     {
-                                        string warningMessage = Program.translation.Get("ui.message.confirm_mod_update_method_no_config");
-                                        if (mod.HasConfig)
+                                        if (manifest.DeleteOldVersion is false && alwaysAskToDelete is true)
                                         {
-                                            warningMessage = Program.translation.Get("ui.message.confirm_mod_update_method");
-                                            if (Program.settings.EnableProfileSpecificModConfigs)
+                                            string warningMessage = Program.translation.Get("ui.message.confirm_mod_update_method_no_config");
+                                            if (mod.HasConfig)
                                             {
-                                                warningMessage = Program.translation.Get("ui.message.confirm_mod_update_method_preserved");
+                                                warningMessage = Program.translation.Get("ui.message.confirm_mod_update_method");
+                                                if (Program.settings.EnableProfileSpecificModConfigs)
+                                                {
+                                                    warningMessage = Program.translation.Get("ui.message.confirm_mod_update_method_preserved");
+                                                }
+                                            }
+
+                                            var requestWindow = new FlexibleOptionWindow(String.Format(warningMessage, manifest.Name), Program.translation.Get("internal.yes"), Program.translation.Get("internal.yes_all"), Program.translation.Get("internal.no"))
+                                            {
+                                                Topmost = true
+                                            };
+                                            Choice response = await ShowDialogOverLock<Choice>(requestWindow);
+                                            if (response == Choice.First || response == Choice.Second)
+                                            {
+                                                if (response == Choice.Second)
+                                                {
+                                                    alwaysAskToDelete = false;
+                                                }
+
+                                                // Delete old version
+                                                UpdateLockWindow(String.Format(Program.translation.Get("ui.warning.mod_deleting"), manifest.Name), currentManifestIndex, pathToManifests.Keys.Count);
+                                                if (TryDeleteMod(mod) is false)
+                                                {
+                                                    if (queuedModId != null) throw new IOException("Could not replace existing mod.");
+                                                    warnings.Add(String.Format(Program.translation.Get("ui.warning.failed_to_delete_during_update"), mod.Name));
+                                                }
                                             }
                                         }
-
-                                        var requestWindow = new FlexibleOptionWindow(String.Format(warningMessage, manifest.Name), Program.translation.Get("internal.yes"), Program.translation.Get("internal.yes_all"), Program.translation.Get("internal.no"))
+                                        else
                                         {
-                                            Topmost = true
-                                        };
-                                        Choice response = await ShowDialogOverLock<Choice>(requestWindow);
-                                        if (response == Choice.First || response == Choice.Second)
-                                        {
-                                            if (response == Choice.Second)
-                                            {
-                                                alwaysAskToDelete = false;
-                                            }
-
                                             // Delete old version
                                             UpdateLockWindow(String.Format(Program.translation.Get("ui.warning.mod_deleting"), manifest.Name), currentManifestIndex, pathToManifests.Keys.Count);
                                             if (TryDeleteMod(mod) is false)
                                             {
+                                                if (queuedModId != null) throw new IOException("Could not replace existing mod.");
                                                 warnings.Add(String.Format(Program.translation.Get("ui.warning.failed_to_delete_during_update"), mod.Name));
                                             }
                                         }
-                                    }
-                                    else
-                                    {
-                                        // Delete old version
-                                        UpdateLockWindow(String.Format(Program.translation.Get("ui.warning.mod_deleting"), manifest.Name), currentManifestIndex, pathToManifests.Keys.Count);
-                                        if (TryDeleteMod(mod) is false)
+
+                                        isUpdate = true;
+                                        installPath = mod.ModFileInfo.Directory.FullName;
+
+                                        // Set the LastUpdateTimestamp. Skipped for a collection's mod, where the date
+                                        // would say when Stardrop last rewrote the folder rather than anything the user
+                                        // did, and would read as a gap beside the entries an update left alone. The
+                                        // collection's revision is what answers whether such a mod is current
+                                        if (mod.IsFromCollection is false && localDataCache.ModInstallData is not null && localDataCache.ModInstallData.FirstOrDefault(m => m.ToReference().Matches(mod)) is ModInstallData installData)
                                         {
-                                            warnings.Add(String.Format(Program.translation.Get("ui.warning.failed_to_delete_during_update"), mod.Name));
+                                            var updatedTimestamp = DateTime.Now;
+                                            mod.LastUpdateTimestamp = updatedTimestamp;
+                                            installData.LastUpdateTimestamp = updatedTimestamp;
+                                        }
+                                    }
+                                    else if (String.IsNullOrEmpty(manifestPath.Replace("manifest.json", String.Empty, StringComparison.OrdinalIgnoreCase)))
+                                    {
+                                        if (string.IsNullOrWhiteSpace(manifest.UniqueID) || Pathing.GetSafePathSegment(manifest.UniqueID) != manifest.UniqueID || manifest.UniqueID is "." or "..") throw new InvalidDataException("Invalid manifest ID.");
+                                        installPath = Path.Combine(installPath, manifest.UniqueID);
+                                    }
+
+                                    // Create the base directory, if needed
+                                    UpdateBackup.CheckDestination(installPath);
+                                    if (Directory.Exists(installPath) is false)
+                                    {
+                                        Directory.CreateDirectory(installPath);
+                                    }
+
+                                    // Set lock state to let user know we are installing the mod
+                                    string individualProgressText = String.Format(isUpdate ? Program.translation.Get("ui.warning.mod_updating") : Program.translation.Get("ui.warning.mod_installing"), manifest.Name);
+                                    string modProgressText = String.Format("[{0} / {1}] Mods", currentModIndex, totalMods);
+                                    string manifestProgressText = String.Format("[{0} / {1}] Manifests", currentManifestIndex, pathToManifests.Keys.Count);
+                                    UpdateLockWindow(String.Concat(modProgressText, "\n", manifestProgressText, "\n\n", individualProgressText), currentManifestIndex, pathToManifests.Keys.Count);
+
+                                    Program.helper.Log($"Install path for mod {manifest.UniqueID}:{installPath}");
+                                    var manifestFolderPath = manifestPath.Replace("manifest.json", String.Empty, StringComparison.OrdinalIgnoreCase);
+                                    foreach (var entry in archive.Entries.Where(e => e.Key.StartsWith(manifestFolderPath)))
+                                    {
+                                        if (entry.Key.Contains("__MACOSX", StringComparison.OrdinalIgnoreCase) || entry.Key.Contains(".DS_Store", StringComparison.OrdinalIgnoreCase))
+                                        {
+                                            continue;
+                                        }
+                                        var outputPath = Path.Combine(installPath, manifestFolderPath, String.IsNullOrEmpty(manifestFolderPath) ? entry.Key : Path.GetRelativePath(manifestFolderPath, entry.Key));
+
+                                        if (String.IsNullOrEmpty(manifestFolderPath) is false)
+                                        {
+                                            var installDirectory = new DirectoryInfo(installPath);
+                                            var manifestDirectory = new DirectoryInfo(manifestFolderPath);
+                                            if (queuedModId != null || installDirectory.Exists && (installDirectory.Name.Equals(manifestDirectory.Name, StringComparison.OrdinalIgnoreCase) || installDirectory.Name.Equals(manifest.UniqueID)))
+                                            {
+                                                outputPath = Path.Combine(installPath, String.IsNullOrEmpty(manifestFolderPath) ? entry.Key : Path.GetRelativePath(manifestFolderPath, entry.Key));
+
+                                                Program.helper.Log(outputPath);
+                                            }
+                                        }
+                                        outputPath = Regex.Replace(outputPath, @"\s+\/", "/");
+
+                                        // Entry keys are whatever the packer wrote, so they can hold characters this file
+                                        // system rejects or a segment aiming above the install path. Rebuilding the path
+                                        // below installPath keeps both out, at the cost of a folder named slightly differently
+                                        var safeOutputPath = Pathing.GetSafeDestinationPath(installPath, Path.GetRelativePath(installPath, outputPath));
+                                        if (String.IsNullOrEmpty(safeOutputPath))
+                                        {
+                                            Program.helper.Log($"Skipping {entry.Key}, as it does not resolve to a path inside {installPath}", Helper.Status.Warning);
+                                            continue;
+                                        }
+                                        outputPath = safeOutputPath;
+                                        UpdateBackup.CheckDestination(outputPath);
+
+                                        // Create the default location if it doesn't existe
+                                        var outputFolder = Path.GetDirectoryName(outputPath);
+                                        if (String.IsNullOrEmpty(outputFolder))
+                                        {
+                                            continue;
+                                        }
+                                        else if (Directory.Exists(outputFolder) is false)
+                                        {
+                                            Directory.CreateDirectory(outputFolder);
+                                        }
+
+                                        if (entry.IsDirectory is false)
+                                        {
+                                            Program.helper.Log($"Writing mod file to {outputPath}");
+                                            await Task.Run(() => entry.WriteToFile(outputPath, new ExtractionOptions() { ExtractFullPath = false, Overwrite = true }));
                                         }
                                     }
 
-                                    isUpdate = true;
-                                    installPath = mod.ModFileInfo.Directory.FullName;
+                                    // Built the same way the entries above were, so that it points at the folder they created
+                                    var modFolderPath = Pathing.GetSafeDestinationPath(installPath, manifestFolderPath) ?? installPath;
+                                    var addedMod = new Mod(manifest, new FileInfo(modFolderPath), manifest.UniqueID, manifest.Version, manifest.Name, manifest.Description, manifest.Author);
+                                    addedMods.Add(addedMod);
 
-                                    // Set the LastUpdateTimestamp. Skipped for a collection's mod, where the date
-                                    // would say when Stardrop last rewrote the folder rather than anything the user
-                                    // did, and would read as a gap beside the entries an update left alone. The
-                                    // collection's revision is what answers whether such a mod is current
-                                    if (mod.IsFromCollection is false && localDataCache.ModInstallData is not null && localDataCache.ModInstallData.FirstOrDefault(m => m.ToReference().Matches(mod)) is ModInstallData installData)
+                                    // Record which archive produced this mod, so callers do not have to guess afterwards
+                                    if (installedModsByArchive is not null)
                                     {
-                                        var updatedTimestamp = DateTime.Now;
-                                        mod.LastUpdateTimestamp = updatedTimestamp;
-                                        installData.LastUpdateTimestamp = updatedTimestamp;
-                                    }
-                                }
-                                else if (String.IsNullOrEmpty(manifestPath.Replace("manifest.json", String.Empty, StringComparison.OrdinalIgnoreCase)))
-                                {
-                                    installPath = Path.Combine(installPath, manifest.UniqueID);
-                                }
-
-                                // Create the base directory, if needed
-                                if (Directory.Exists(installPath) is false)
-                                {
-                                    Directory.CreateDirectory(installPath);
-                                }
-
-                                // Set lock state to let user know we are installing the mod
-                                string individualProgressText = String.Format(isUpdate ? Program.translation.Get("ui.warning.mod_updating") : Program.translation.Get("ui.warning.mod_installing"), manifest.Name);
-                                string modProgressText = String.Format("[{0} / {1}] Mods", currentModIndex, totalMods);
-                                string manifestProgressText = String.Format("[{0} / {1}] Manifests", currentManifestIndex, pathToManifests.Keys.Count);
-                                UpdateLockWindow(String.Concat(modProgressText, "\n", manifestProgressText, "\n\n", individualProgressText), currentManifestIndex, pathToManifests.Keys.Count);
-
-                                Program.helper.Log($"Install path for mod {manifest.UniqueID}:{installPath}");
-                                var manifestFolderPath = manifestPath.Replace("manifest.json", String.Empty, StringComparison.OrdinalIgnoreCase);
-                                foreach (var entry in archive.Entries.Where(e => e.Key.StartsWith(manifestFolderPath)))
-                                {
-                                    if (entry.Key.Contains("__MACOSX", StringComparison.OrdinalIgnoreCase) || entry.Key.Contains(".DS_Store", StringComparison.OrdinalIgnoreCase))
-                                    {
-                                        continue;
-                                    }
-                                    var outputPath = Path.Combine(installPath, manifestFolderPath, String.IsNullOrEmpty(manifestFolderPath) ? entry.Key : Path.GetRelativePath(manifestFolderPath, entry.Key));
-
-                                    if (String.IsNullOrEmpty(manifestFolderPath) is false)
-                                    {
-                                        var installDirectory = new DirectoryInfo(installPath);
-                                        var manifestDirectory = new DirectoryInfo(manifestFolderPath);
-                                        if (installDirectory.Exists && (installDirectory.Name.Equals(manifestDirectory.Name, StringComparison.OrdinalIgnoreCase) || installDirectory.Name.Equals(manifest.UniqueID)))
+                                        if (installedModsByArchive.ContainsKey(fileFullName) is false)
                                         {
-                                            outputPath = Path.Combine(installPath, String.IsNullOrEmpty(manifestFolderPath) ? entry.Key : Path.GetRelativePath(manifestFolderPath, entry.Key));
-
-                                            Program.helper.Log(outputPath);
+                                            installedModsByArchive[fileFullName] = new List<Mod>();
                                         }
-                                    }
-                                    outputPath = Regex.Replace(outputPath, @"\s+\/", "/");
 
-                                    // Entry keys are whatever the packer wrote, so they can hold characters this file
-                                    // system rejects or a segment aiming above the install path. Rebuilding the path
-                                    // below installPath keeps both out, at the cost of a folder named slightly differently
-                                    var safeOutputPath = Pathing.GetSafeDestinationPath(installPath, Path.GetRelativePath(installPath, outputPath));
-                                    if (String.IsNullOrEmpty(safeOutputPath))
-                                    {
-                                        Program.helper.Log($"Skipping {entry.Key}, as it does not resolve to a path inside {installPath}", Helper.Status.Warning);
-                                        continue;
-                                    }
-                                    outputPath = safeOutputPath;
-
-                                    // Create the default location if it doesn't existe
-                                    var outputFolder = Path.GetDirectoryName(outputPath);
-                                    if (String.IsNullOrEmpty(outputFolder))
-                                    {
-                                        continue;
-                                    }
-                                    else if (Directory.Exists(outputFolder) is false)
-                                    {
-                                        Directory.CreateDirectory(outputFolder);
-                                    }
-
-                                    if (entry.IsDirectory is false)
-                                    {
-                                        Program.helper.Log($"Writing mod file to {outputPath}");
-                                        await Task.Run(() => entry.WriteToFile(outputPath, new ExtractionOptions() { ExtractFullPath = false, Overwrite = true }));
+                                        installedModsByArchive[fileFullName].Add(addedMod);
                                     }
                                 }
-
-                                // Built the same way the entries above were, so that it points at the folder they created
-                                var modFolderPath = Pathing.GetSafeDestinationPath(installPath, manifestFolderPath) ?? installPath;
-                                var addedMod = new Mod(manifest, new FileInfo(modFolderPath), manifest.UniqueID, manifest.Version, manifest.Name, manifest.Description, manifest.Author);
-                                addedMods.Add(addedMod);
-
-                                // Record which archive produced this mod, so callers do not have to guess afterwards
-                                if (installedModsByArchive is not null)
+                                else
                                 {
-                                    if (installedModsByArchive.ContainsKey(fileFullName) is false)
-                                    {
-                                        installedModsByArchive[fileFullName] = new List<Mod>();
-                                    }
-
-                                    installedModsByArchive[fileFullName].Add(addedMod);
+                                    warnings.Add(String.Format(Program.translation.Get("ui.warning.no_manifest"), fileFullName));
                                 }
-                            }
-                            else
-                            {
-                                warnings.Add(String.Format(Program.translation.Get("ui.warning.no_manifest"), fileFullName));
-                            }
 
-                            currentManifestIndex += 1;
+                                currentManifestIndex += 1;
+                            }
+                            backup?.PreserveConfigs();
+                        }
+                        catch
+                        {
+                            backup?.Rollback();
+                            throw;
                         }
                     }
                 }
                 catch (Exception ex)
                 {
                     Program.helper.Log($"Failed to unzip the file {fileFullName} due to the following error: {ex}", Utilities.Helper.Status.Warning);
+                    if (queuedModId != null) { SetLockState(false); throw; }
                     warnings.Add(String.Format(Program.translation.Get("ui.warning.unable_to_load_mod"), fileFullName));
                 }
 
@@ -3379,7 +3427,7 @@ namespace Stardrop.Views
             _viewModel.EnableModsByProfile(GetCurrentProfile());
 
             // Handle automatically enabling the added mods, if the setting is enabled
-            if (Program.settings.EnableModsOnAdd is true)
+            if (queuedModId == null && Program.settings.EnableModsOnAdd is true)
             {
                 _viewModel.ForceModState(GetCurrentProfile(), addedMods, modEnableState: true);
 
@@ -3389,8 +3437,8 @@ namespace Stardrop.Views
                 }
             }
 
-            // Update the current profile
-            UpdateProfile(GetCurrentProfile());
+            // Preserve the existing selection when replacing files for a queued update.
+            if (queuedModId == null) UpdateProfile(GetCurrentProfile());
 
             Program.helper.Log($"Add mods request received ({request}): Processed");
             return addedMods;

@@ -33,8 +33,10 @@ namespace Stardrop.Utilities.External
         /// it.
         /// </summary>
         /// <returns>The key, if it exists. Null otherwise.</returns>
-        public static string? GetCachedKey()
+        public static async Task<string?> GetCachedKey()
         {
+            if (OperatingSystem.IsLinux() && await LinuxNexusCredential.Run("lookup") is string secret && secret.Length > 0)
+                return secret;
             if (Program.settings.NexusDetails?.Key is null || File.Exists(Pathing.GetNotionCachePath()) is false)
             {
                 return null;
@@ -48,7 +50,13 @@ namespace Stardrop.Utilities.External
 
             try
             {
-                return SimpleObscure.Decrypt(Program.settings.NexusDetails.Key, pairedKeys.Lock, pairedKeys.Vector);
+                var legacyKey = SimpleObscure.Decrypt(Program.settings.NexusDetails.Key, pairedKeys.Lock, pairedKeys.Vector);
+                if (OperatingSystem.IsLinux() && await LinuxNexusCredential.Run("store", legacyKey) != null)
+                {
+                    Program.settings.NexusDetails.Key = null!;
+                    File.Delete(Pathing.GetNotionCachePath());
+                }
+                return legacyKey;
             }
             catch (Exception ex)
             {
@@ -68,7 +76,7 @@ namespace Stardrop.Utilities.External
         /// <returns>The created client, if successful. Null otherwise.</returns>
         public static async Task<NexusClient?> CreateClient(string apiKey)
         {
-            HttpClient client = new HttpClient();
+            HttpClient client = new HttpClient(new NexusApiHandler(new HttpClientHandler { AllowAutoRedirect = false }));
             client.BaseAddress = _baseUrl;
             client.DefaultRequestHeaders.Add("apiKey", apiKey);
             client.DefaultRequestHeaders.Add("Application-Name", "Stardrop");
@@ -120,9 +128,13 @@ namespace Stardrop.Utilities.External
         internal event EventHandler<ModDownloadCompletedEventArgs>? DownloadCompleted = null;
         internal event EventHandler<ModDownloadFailedEventArgs>? DownloadFailed = null;
 
+        private static readonly HttpClient Cdn = new HttpClient();
+        internal FreeDownloadProvider FreeDownloads { get; }
+
         public NexusClient(HttpClient client)
         {
             _client = client;
+            FreeDownloads = new FreeDownloadProvider(client, Cdn);
         }
 
         /// <summary>
@@ -134,7 +146,7 @@ namespace Stardrop.Utilities.External
         {
             try
             {
-                var response = await _client.GetAsync("users/validate");
+                using var response = await _client.GetAsync("users/validate");
                 if (!response.IsSuccessStatusCode || response.Content == null)
                 {
                     Program.helper.Log($"Call to Nexus Mods failed. HTTP status code: {response.StatusCode}, {response.ReasonPhrase}");
@@ -386,6 +398,15 @@ namespace Stardrop.Utilities.External
                 return null;
             }
 
+            if (!_settings.IsPremium)
+            {
+                try { return await FreeDownloads.ResolveAsync(nxmData.Link, CancellationToken.None); }
+                catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or HttpRequestException or OperationCanceledException)
+                {
+                    Program.helper.Log("Could not authorize this file. Open the file on Nexus Mods and authorize it again.");
+                    return null;
+                }
+            }
             var match = Regex.Match(Regex.Unescape(nxmData.Link), _nxmPattern);
             if (match.Success is false || match.Groups["domain"].ToString().ToLower() != "stardewvalley" || Int32.TryParse(match.Groups["mod"].ToString(), out int modId) is false || Int32.TryParse(match.Groups["file"].ToString(), out int fileId) is false)
             {
@@ -476,7 +497,7 @@ namespace Stardrop.Utilities.External
             try
             {
 
-                var response = await _client.SendAsync(requestMessage, HttpCompletionOption.ResponseHeadersRead, downloadCancellationSource.Token);
+                using var response = await Cdn.SendAsync(requestMessage, HttpCompletionOption.ResponseHeadersRead, downloadCancellationSource.Token);
                 if (response.IsSuccessStatusCode is false)
                 {
                     Program.helper.Log($"Failed to download mod file for Nexus Mods: HTTP {response.StatusCode}, {response.ReasonPhrase}", Helper.Status.Alert);

@@ -372,6 +372,7 @@
 					<NativeMenuItemSeparator/>
 					<NativeMenuItem Header="{i18n:Translate ui.main_window.menu_items.nexus_install_all}" Click="NexusModBulkInstall_Click" />
 					<NativeMenuItem Header="{i18n:Translate ui.main_window.menu_items.nexus_install_enabled}" Click="NexusModBulkInstallEnabledOnly_Click" />
+					<NativeMenuItem Header="Download queue" Click="DownloadQueue_Click" />
 					<NativeMenuItemSeparator/>
 					<NativeMenuItem Header="{i18n:Translate ui.main_window.menu_items.collections}" Click="Collections_Click" />
 				</NativeMenu>
@@ -427,6 +428,7 @@
 					<Separator/>
 					<MenuItem Header="{i18n:Translate ui.main_window.menu_items.nexus_install_all}" Click="NexusModBulkInstall_Click" Classes="Bar" />
 					<MenuItem Header="{i18n:Translate ui.main_window.menu_items.nexus_install_enabled}" Click="NexusModBulkInstallEnabledOnly_Click" Classes="Bar" />
+					<MenuItem Header="Download queue" Click="DownloadQueue_Click" Classes="Bar" />
 					<Separator/>
 					<MenuItem Header="{i18n:Translate ui.main_window.menu_items.collections}" Click="Collections_Click" Classes="Bar"/>
 				</MenuItem>

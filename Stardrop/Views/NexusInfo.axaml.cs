@@ -31,8 +31,9 @@ namespace Stardrop.Views
             this.FindControl<TextBlock>("nexusUserPremium").Text = String.Format(Program.translation.Get("ui.nexus_login.labels.is_premium"), nexusUser.IsPremium);
         }
 
-        private void DisconnectNexus_Click(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+        private async void DisconnectNexus_Click(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
         {
+            if (OperatingSystem.IsLinux()) await Stardrop.Utilities.External.LinuxNexusCredential.Run("clear");
             Program.settings.NexusDetails = new NexusUser();
             File.WriteAllText(Pathing.GetNotionCachePath(), JsonSerializer.Serialize(new PairedKeys(), new JsonSerializerOptions() { WriteIndented = true }));
 

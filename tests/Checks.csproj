@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../Stardrop/Utilities/External/FreeDownloadProvider.cs" />
+    <Compile Include="../Stardrop/Utilities/External/NexusApiHandler.cs" />
+    <Compile Include="../Stardrop/Utilities/Internal/UpdateBackup.cs" />
+    <PackageReference Include="SharpCompress" Version="0.48.1" />
+  </ItemGroup>
+</Project>

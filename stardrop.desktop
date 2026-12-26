@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Stardrop
+Exec=@executable@ %u
+Categories=Game;
+MimeType=x-scheme-handler/nxm;

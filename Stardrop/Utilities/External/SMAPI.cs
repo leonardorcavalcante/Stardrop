@@ -32,9 +32,19 @@ namespace Stardrop.Utilities.External
             var parsedModPath = string.Empty;
             if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux) is true)
             {
-                fileName = "/usr/bin/env";
-                arguments = $"bash -c \"SMAPI_MODS_PATH='{Pathing.GetSelectedModsFolderPath()}' '{Pathing.GetSmapiPath().Replace("StardewModdingAPI.dll", "StardewValley")}'\"";
-                parsedModPath = $"'{Pathing.GetSelectedModsFolderPath()}'";
+                var launcher = Path.Combine(smapiInfo.DirectoryName!, "StardewValley");
+                bool useSteamRun = File.Exists("/etc/NIXOS") &&
+                    (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)
+                        .Any(path => File.Exists(Path.Combine(path, "steam-run")));
+                var start = new ProcessStartInfo(useSteamRun ? "steam-run" : launcher)
+                {
+                    UseShellExecute = false,
+                    WorkingDirectory = smapiInfo.DirectoryName!,
+                    CreateNoWindow = hideConsole
+                };
+                if (useSteamRun) start.ArgumentList.Add(launcher);
+                start.Environment["SMAPI_MODS_PATH"] = Pathing.GetSelectedModsFolderPath();
+                return start;
             }
             else if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX) is true)
             {

@@ -54,8 +54,11 @@ namespace Stardrop
         [STAThread]
         public static void Main(string[] args)
         {
+            if (args.Length == 1 && args[0].StartsWith("nxm://", StringComparison.OrdinalIgnoreCase))
+                args = new[] { "--nxm", args[0] };
+
             // Enforce the directory's path
-            Directory.SetCurrentDirectory(Path.GetDirectoryName(Process.GetCurrentProcess().MainModule.FileName));
+            Directory.SetCurrentDirectory(AppContext.BaseDirectory);
 
             // Establish file and folders paths
             Pathing.SetHomePath(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
@@ -199,6 +202,7 @@ namespace Stardrop
                 {
                     using (FileStream stream = new FileStream(Pathing.GetLinksCachePath(), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
                     {
+                        if (OperatingSystem.IsLinux()) File.SetUnixFileMode(Pathing.GetLinksCachePath(), UnixFileMode.UserRead | UnixFileMode.UserWrite);
                         List<NXM> links;
                         try
                         {
@@ -221,7 +225,7 @@ namespace Stardrop
 
                             stream.SetLength(0);
 
-                            JsonSerializer.SerializeAsync(stream, links, new JsonSerializerOptions() { WriteIndented = true });
+                            JsonSerializer.Serialize(stream, links);
 
                             break;
                         }
