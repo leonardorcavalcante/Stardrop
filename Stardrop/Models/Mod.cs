@@ -362,17 +362,21 @@ namespace Stardrop.Models
 
         public int? GetNexusId()
         {
-            if (HasUpdateKeys() is false)
+            if (HasUpdateKeys())
             {
-                return null;
+                foreach (string key in Manifest.UpdateKeys)
+                    if (TryParseNexusKey(key, out int id, out _))
+                        return id;
             }
 
-            foreach (string key in Manifest.UpdateKeys)
+            // Some bundles publish a placeholder key. SMAPI resolves the official page for the update.
+            if (Uri.TryCreate(UpdateUri, UriKind.Absolute, out var page) && page.Scheme == "https" &&
+                (page.Host == "www.nexusmods.com" || page.Host == "nexusmods.com"))
             {
-                if (TryParseNexusKey(key, out int modId, out _))
-                {
-                    return modId;
-                }
+                var parts = page.AbsolutePath.Trim('/').Split('/');
+                if (parts.Length == 3 && parts[0] == "stardewvalley" && parts[1] == "mods" &&
+                    int.TryParse(parts[2], out int id) && id > 0)
+                    return id;
             }
 
             return null;

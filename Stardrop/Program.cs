@@ -266,6 +266,7 @@ namespace Stardrop
             return AppBuilder.Configure<App>()
                 .UseReactiveUI()
                 .UsePlatformDetect()
+                .With(new X11PlatformOptions { OverlayPopups = true })
                 .LogToTrace()
                 .WithIcons(container => container
                 .Register<MaterialDesignIconProvider>());
